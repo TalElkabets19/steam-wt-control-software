@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam wt% Screen</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2733;--mute:#66707d;--line:#d8dde3;--acc:#1b6fb5;--ok:#2a8a4b;--warn:#c97a00;--bad:#c0392b}
+@media (prefers-color-scheme:dark){:root{--bg:#161a20;--card:#1f252d;--ink:#e6eaef;--mute:#9aa4b0;--line:#323a45;--acc:#5aa9e6;--ok:#4cc27a;--warn:#e0a030;--bad:#ef6b5b}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 4px}
+.sub{color:var(--mute);font-size:13px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.k{color:var(--mute);font-size:12px}.v{font-size:26px;font-weight:600;direction:ltr;text-align:right}
+.v small{font-size:13px;font-weight:400;color:var(--mute)}
+canvas{width:100%;height:260px;display:block}
+table{width:100%;border-collapse:collapse;font-size:13px;direction:ltr}
+td,th{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left}
+.flag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
+.bad{color:var(--bad)}.ok{color:var(--ok)}.warn{color:var(--warn)}
+.ctl{display:flex;gap:10px;align-items:center;margin:8px 0;direction:ltr}
+.note{font-size:12px;color:var(--mute);margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Steam wt% – מסך הדגמה (סימולציה)</h1>
+<div class="sub">Screening בלבד. נתונים מדומים, ללא חומרה. אינו תוצאה של מערכת אמיתית ואינו מעיד על מוכנות לניסוי סינגז.</div>
+<div class="ctl"><button id="play">⏸</button><input type="range" id="t" min="0" value="0" style="flex:1"><span id="tl"></span></div>
+<div class="grid">
+<div class="card"><div class="k">Steam wt% (current)</div><div class="v" id="x">–</div></div>
+<div class="card"><div class="k">condensate only</div><div class="v" id="xc">–</div></div>
+<div class="card"><div class="k">dry gas g/h</div><div class="v" id="md">–</div></div>
+<div class="card"><div class="k">RH of gas at manifold</div><div class="v" id="rh">–</div></div>
+<div class="card"><div class="k">status</div><div class="v" id="st">–</div></div>
+</div>
+<div class="card"><div class="k">Steam wt% – measured (dots) vs. true (line) vs. condensate-only (grey)</div><canvas id="c" width="940" height="260"></canvas></div>
+<div class="grid" style="margin-top:12px">
+<div class="card"><div class="k">Signals</div>
+<table><tr><th>channel</th><th>mA / bus</th><th>value</th></tr>
+<tr><td>AI0 TT‑101</td><td id="a0"></td><td id="e0"></td></tr>
+<tr><td>RH‑101 (Td, HMP7 Modbus)</td><td id="a1"></td><td id="e1"></td></tr>
+<tr><td>AI2 FT‑101</td><td id="a2"></td><td id="e2"></td></tr>
+<tr><td>AI3 LFT‑101</td><td id="a3"></td><td id="e3"></td></tr></table></div>
+<div class="card"><div class="k">Events</div><div id="ev" style="font-size:13px;direction:ltr;text-align:left"></div></div>
+</div>
+<div class="note">Ranges 0–100 °C, FT‑101 0–2 SLPM and LFT‑101 0–1000 µL/min are assumptions (scaling.py).</div>
+</div>
+<script>
+const D=__DATA__;
+const $=id=>document.getElementById(id);
+const slider=$("t");slider.max=D.length-1;
+let i=0,playing=true;
+function fmt(v,n){return (v===undefined||v===null||isNaN(v))?"–":v.toFixed(n)}
+function cs(n){return getComputedStyle(document.documentElement).getPropertyValue(n)}
+function draw(k){
+  const c=$("c"),g=c.getContext("2d"),W=c.width,H=c.height,L=44,B=24,T=8;
+  g.clearRect(0,0,W,H);
+  const lo=10,hi=30,X=t=>L+(W-L-8)*t/(D.length-1),Y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+  g.strokeStyle=cs("--line");g.fillStyle=cs("--mute");g.font="12px sans-serif";g.direction="ltr";g.textAlign="left";
+  for(let v=lo;v<=hi;v+=5){g.beginPath();g.moveTo(L,Y(v));g.lineTo(W-8,Y(v));g.stroke();g.fillText(v+"%",4,Y(v)+4)}
+  for(let t=0;t<D.length;t+=100){g.fillText(t+" s",X(t)-10,H-6)}
+  g.strokeStyle=cs("--ink");g.lineWidth=1.5;g.beginPath();
+  D.forEach((r,t)=>{t?g.lineTo(X(t),Y(r.true)):g.moveTo(X(t),Y(r.true))});g.stroke();
+  g.fillStyle=cs("--mute");D.slice(0,k+1).forEach((r,t)=>{if(r.xc!==undefined)g.fillRect(X(t)-1,Y(r.xc)-1,2,2)});
+  g.fillStyle=cs("--acc");D.slice(0,k+1).forEach((r,t)=>{if(r.x!==undefined)g.fillRect(X(t)-1.5,Y(r.x)-1.5,3,3)});
+  g.strokeStyle=cs("--warn");g.lineWidth=1;g.beginPath();g.moveTo(X(k),T);g.lineTo(X(k),H-B);g.stroke();
+}
+function show(k){
+  const r=D[k];$("tl").textContent=r.t+" s";slider.value=k;
+  $("x").innerHTML=r.x!==undefined?fmt(r.x,2)+" <small>%</small>":"–";
+  $("xc").innerHTML=r.xc!==undefined?fmt(r.xc,2)+" <small>%</small>":"–";
+  $("md").textContent=fmt(r.mdry,2);$("rh").innerHTML=r.rh!==undefined?fmt(r.rh,1)+" <small>%</small>":"–";
+  let s="OK",cl="ok";
+  if(r.faults.length){s="FAULT";cl="bad"}else if(!r.ok){s=r.flags.join(" ");cl="bad"}else if(r.flags.length){s=r.flags.join(" ");cl="warn"}
+  $("st").innerHTML='<span class="'+cl+'">'+s+"</span>";
+  for(let j=0;j<4;j++)$("a"+j).textContent=j==1?"Modbus":fmt(r.ma[j],2);
+  $("e0").textContent=fmt(r.tt,2)+" °C";$("e1").textContent=fmt(r.td,2)+" °C";$("e2").textContent=fmt(r.qwet,4)+" SLPM";$("e3").textContent=fmt(r.ql,2)+" µL/min";
+  if(r.faults.length)$("e1").textContent=r.faults.join(", ");
+  $("ev").innerHTML=D.slice(0,k+1).filter(q=>q.event).map(q=>q.t+" s – "+q.event).reverse().join("<br>");
+  draw(k);
+}
+slider.oninput=()=>{i=+slider.value;show(i)};
+$("play").onclick=()=>{playing=!playing;$("play").textContent=playing?"⏸":"▶"};
+setInterval(()=>{if(playing&&i<D.length-1){i+=2;if(i>D.length-1)i=D.length-1;show(i)}},100);
+show(0);
+</script>
+</body>
+</html>
