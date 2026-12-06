@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Runs the simulated process through the algorithm and writes dashboard.html (self-contained).
+Legacy 4-20 mA path of RH-101 (AI1): kept for the Indigo520 future option. The baseline reads the HMP7 over Modbus (see hmp7.py, sequencer.evaluate_modbus, demo.py).
 Run: python dashboard.py"""
 import json, sys, os
 from scaling import CHANNELS, to_eng

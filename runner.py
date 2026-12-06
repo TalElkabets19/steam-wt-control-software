@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Main loop: source -> scaling -> Steam wt% -> CSV log + text screen.
+Legacy 4-20 mA path of RH-101 (AI1): kept for the Indigo520 future option. The baseline reads the HMP7 over Modbus (see hmp7.py, sequencer.evaluate_modbus, demo.py).
 Examples:
     python runner.py --source sim --every 50
     python runner.py --source csv --file run_log.csv

@@ -14,8 +14,8 @@
 | `hmp7.py` | קריאת RH‑101 ‏(HMP7) ב־Modbus: גיל התשובה, סטטוס, ניקוי (Purge) |
 | `sequencer.py` | רמת איכות התוצאה ורצף ההפעלה (IDLE, STARTING, RUNNING, STOPPING, FAULT) |
 | `sources.py`, `runner.py` | מקורות נתונים (סימולציה, CSV, בקר S7 דרך python-snap7) והרצה רציפה |
-| `simulator.py`, `dashboard.py`, `dashboard.html` | תהליך מדומה ומסך הדגמה עצמאי (פותחים את `dashboard.html` בדפדפן) |
-| `demo.py` | הדגמה קצרה בשורת הפקודה |
+| `simulator.py`, `dashboard.py`, `dashboard.html` | תהליך מדומה ומסך הדגמה עצמאי (פותחים את `dashboard.html` בדפדפן). המדמה והמסך משתמשים במסלול 4–20 mA הישן של RH‑101 (אופציית Indigo520), ולא ב‑Modbus |
+| `demo.py` | הדגמה קצרה בשורת הפקודה: TT‑101, ‏FT‑101 ו‑LFT‑101 ב‑mA ונקודת טל מ‑HMP7 ב‑Modbus (תצורת הבסיס). ‏`--legacy` מריץ את מסלול 4–20 mA הישן של RH‑101 |
 | `plc/SteamWt_Package.scl` | בלוקי SCL ל־S7‑1200: פרמטרים, קריאת HMP7 ב־Modbus ‏(FB_Hmp7Modbus), חישוב, רצף ומסך |
 | `PLC_TAGS.csv`, `TEST_VECTORS.csv` | טבלת התגיות לייבוא ווקטורי בדיקה ל־PLCSIM |
 | `SIGNALS_AND_COMMANDS_PACKAGE_2026-11-19.docx`, `CONTROL_PACKAGE_2026-11-19.xlsx` | חבילת האותות והפקודות (עודכנה 4.12.2026, שם הקובץ נשמר) |
@@ -43,7 +43,8 @@ python test_n975.py        # 18 בדיקות: הדוגמה הנומינלית C0
 python test_hmp7.py        # 12 בדיקות: קריאת HMP7 ב־Modbus
 python test_sequencer.py   # 20 בדיקות: רמות איכות ורצף
 python test_sources.py     # מקורות הנתונים
-python demo.py
+python demo.py             # תצורת הבסיס: HMP7 ב‑Modbus, דוגמה C02 נותנת 20.00%
+python demo.py --legacy    # מסלול 4–20 mA הישן
 python dashboard.py        # מפיק מחדש את dashboard.html
 python runner.py --source sim
 ```

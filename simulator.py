@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Synthetic process run -> raw 4-20 mA values of AI0..AI3 (stand-in for the real controller).
+Legacy 4-20 mA path of RH-101 (AI1): kept for the Indigo520 future option. The baseline reads the HMP7 over Modbus (see hmp7.py, sequencer.evaluate_modbus, demo.py).
 Truth model = saturated gas at Tout leaving CT-101 (book step 5). Noise levels are ASSUMED screening values.
 A real source (S7-1200 via snap7 / Modbus TCP) only has to provide the same read() -> (ai0, ai1, ai2, ai3) in mA."""
 import random
