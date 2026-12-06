@@ -1,0 +1,673 @@
+// =====================================================================================
+// SteamWt_Package.scl  -  CTRL-101 program package for the steam wt% measurement unit
+// Target: S7-1200 CPU 1212C DC/DC/DC (6ES7212-1AE40-0XB0) + SM1231 4AI (6ES7231-4HD32-0XB0)
+//         + SB 1232 AQ (6ES7232-4HA30-0XB0) + CM 1241 RS422/485 (CM-101, Modbus RTU master) + KTP400 Basic over PROFINET.
+//
+// STATUS (updated 4.12.2026): SCREENING, NOT COMPILED. Written without access to TIA Portal, so syntax and
+// addresses must be verified on import. Behaviour is the same as the Python reference in the same folder
+// (steamwt_core.py, scaling.py, hmp7.py, sequencer.evaluate_modbus); test vectors: TEST_VECTORS.csv.
+// Every value marked ASSUMED / PLACEHOLDER in DB_Params has no source in the project files.
+// RH-101 = Vaisala HMP7, selected for the design (30.11.2026), read over Modbus RTU through CM-101.
+// Verification on hardware is open, and the syngas-test gate is HOLD: nothing here implies readiness for a
+// syngas test. The pump speed output (AQ) stays disabled until the P-101 control range is verified.
+//
+// IMPORT IN TIA PORTAL
+//   1. Device configuration: SM1231 channels 0..3 -> measurement type "Current", range 0..20 mA (NOT 4..20 mA):
+//      the software detects an open loop at < 3.8 mA, which the module cannot flag in 4..20 mA mode on its own.
+//      Disable the module's own diagnostics for wire break/underflow on these channels or accept both alarms.
+//      CM 1241: protocol Modbus RTU master is set by MB_COMM_LOAD below; check the hardware identifier name
+//      used for PORT in FB_Hmp7Modbus. HMP7 RS-485 is not galvanically isolated (DS-026).
+//   2. Import the PLC tag table (PLC_TAGS.csv, check every address in the device configuration).
+//   3. Project tree > External source files > Add new external file > this file > right-click >
+//      "Generate blocks from source". Blocks are generated in the order of this file.
+//   4. Make DB_Params retentive (set the start values), keep the instance DBs of FB_Sequencer NON-retentive:
+//      a restart then always returns the sequence to IDLE (no automatic restart after a power loss).
+//
+// CHANNEL MAP: AI0 TT-101 (via TX-101) | AI1 free (Indigo520 expansion option only, not in the baseline) |
+//              AI2 FT-101 | AI3 LFT-101 (via SCC1-Current). RH-101 dew point: Modbus RTU, CM-101 -> HMP7.
+//              DI: SW-101. DO0 K1 (FAN-101), DO1 K2 (P-101).
+//              AQ: P-101 speed command, voltage mode 0..5 V (SB 1232 AQ, +/-10 V range; BI4 control range 3..5 V, verify).
+// =====================================================================================
+
+
+// ------------------------------------------------------------------------------ parameters
+DATA_BLOCK "DB_Params"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      // --- scaling: engineering value at 4 mA and at 20 mA.  ALL RANGES ARE ASSUMPTIONS (see PACKAGE doc)
+      loTT : LReal := 0.0;          // [C]    TX-101 range, ASSUMED
+      hiTT : LReal := 100.0;        // [C]
+      loFT : LReal := 0.0;          // [SLPM] FT-101 full scale NOT defined (order code open), ASSUMED
+      hiFT : LReal := 2.5;          // [SLPM] candidate full scale (EDGE wet flow 2.21 SLPM)
+      loLFT : LReal := 0.0;         // [uL/min] SCC1-Current scale must be configured in the sensor, ASSUMED
+      hiLFT : LReal := 1000.0;      // [uL/min] SLI-1000 full scale
+      // --- electrical limits of the 4..20 mA loops
+      iWireBreak : LReal := 3.8;    // [mA] below = open loop / sensor fault
+      iOver : LReal := 20.5;        // [mA] above = over range
+      // --- RH-101 (HMP7) over Modbus RTU through CM-101 (book 11.2.5)
+      mbSlave : UInt := 240;        // HMP7 slave address (Technomad quote 261922)
+      mbBaud : UDInt := 19200;      // [baud] (Technomad quote 261922); 8N2 vs 8N1 under the CM 1241: OPEN
+      mbParity : UInt := 0;         // 0 = none
+      mbRespTo : UInt := 1000;      // [ms] response timeout, PLACEHOLDER
+      mbDataAddr : UDInt := 40001;  // first holding register of Td, T, status: PLACEHOLDER (Vaisala HMP7 register table)
+      mbDataLen : UInt := 5;        // Td (float32, 2 reg), T (float32, 2 reg), status (1 reg): PLACEHOLDER
+      mbPollT : Time := T#1s;       // poll period, PLACEHOLDER
+      mbStaleT : Time := T#5s;      // no good reply for this long -> COMM_LOSS, PLACEHOLDER
+      mbPurgeMaxT : Time := T#600s; // longest purge during which the last Td is held, PLACEHOLDER
+      // --- process model
+      pKpa : LReal := 101.325;      // [kPa abs] no PT-101: near-atmospheric assumption
+      mDryGMol : LReal := 24.0;     // [g/mol] dry gas molar mass, TEMPORARY (book range 22..26)
+      marginK : LReal := 0.58;      // [K] Td,sep <= Tgas + margin (RSS of 0.5 K assumed and 0.3 K TT-101)
+      // --- sequence
+      settleT : Time := T#600s;     // PLACEHOLDER: wait after start before a value is shown
+      runOnT : Time := T#60s;       // PLACEHOLDER: fan keeps running after the pump stops
+      ttHighAlarmC : LReal := 70.0; // [C] PLACEHOLDER: TT-101 high alarm = cooling failure
+      ttWarnC : LReal := 50.0;      // [C] PLACEHOLDER: warning above the Tout target 45..50 C (target pending advisor)
+      pumpSpeedSet : LReal := 0.5;  // 0..1 operator set-point, PLACEHOLDER
+      aqEnable : Bool := FALSE;     // FALSE until the P-101 control range (KNF) is verified: AQ output stays 0
+      aqVmin : LReal := 3.0;        // [V] PLACEHOLDER: AQ voltage at speed set-point 0 while K2 is on (KNF BI4 control range 3..5 V, verify)
+      aqVmax : LReal := 5.0;        // [V] PLACEHOLDER: AQ voltage at speed set-point 1 (KNF BI4 control range 3..5 V, verify)
+      aqCountsFull : Int := 27648;  // counts for +10 V on SB 1232 AQ in the +/-10 V voltage mode (DS-025), verify
+   END_VAR
+BEGIN
+END_DATA_BLOCK
+
+
+DATA_BLOCK "DB_HMI"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      tgasC : LReal;                // TT-101 [C]
+      tdC : LReal;                  // RH-101 dew point [C] (the value actually used)
+      hFault : Int;                 // RH-101: 0 ok, 1 COMM_LOSS, 2 SENSOR_FAULT, 3 NO_VALUE, 4 PURGE_TIMEOUT
+      hHeld : Bool;                 // RH-101 purge: last Td held, result shown as estimated
+      qWetSlpm : LReal;             // FT-101 [SLPM]
+      qlUlMin : LReal;              // LFT-101 [uL/min]
+      steamWtPct : LReal;           // result [%]; shown only when showValue = TRUE
+      steamCondOnlyPct : LReal;
+      mDryGh : LReal;
+      mResGh : LReal;
+      mCondGh : LReal;
+      rhGasPct : LReal;
+      quality : Int;                // 0 INVALID, 1 DEGRADED (estimated), 2 GOOD
+      reasonEval : Int;             // see FB_Evaluate
+      flags : Word;                 // see FB_Evaluate
+      state : Int;                  // 0 IDLE, 1 STARTING, 2 RUNNING, 3 STOPPING, 4 FAULT
+      reasonSeq : Int;              // 0 none, 1 power restored, 2 TT-101 fault, 3 cooling failure (TT high)
+      showValue : Bool;             // TRUE only in RUNNING
+      ttWarn : Bool;
+      swOn : Bool;
+      k1Fan : Bool;
+      k2Pump : Bool;
+      pumpSpeedOut : LReal;
+   END_VAR
+BEGIN
+END_DATA_BLOCK
+
+
+DATA_BLOCK "DB_HMP7"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      Td : Real;                    // RH-101 dew point [C]; last valid value while held
+      T : Real;                     // probe temperature [C], information only
+      CommOk : Bool;                // last Modbus transaction answered (MB_MASTER DONE without ERROR)
+      Age_s : Real;                 // seconds since the last good reply
+      Purge : Bool;                 // sensor purge active (status register, PLACEHOLDER bit)
+      SensorFault : Bool;           // HMP7 reports a sensor fault (status register, PLACEHOLDER bit)
+      HasValue : Bool;              // at least one good reply since the CPU start
+      MbStatus : Word;              // STATUS of MB_MASTER / MB_COMM_LOAD, for diagnostics
+   END_VAR
+BEGIN
+END_DATA_BLOCK
+
+
+DATA_BLOCK "DB_HMP7Regs"
+{ S7_Optimized_Access := 'FALSE' }   // standard access: target of MB_MASTER DATA_PTR
+VERSION : 0.1
+   STRUCT
+      tdRaw : Real;                 // 2 registers, float32: PLACEHOLDER (word order per the Vaisala table)
+      tRaw : Real;                  // 2 registers, float32: PLACEHOLDER
+      status : Word;                // 1 register: PLACEHOLDER (bit0 sensor fault, bit1 purge active)
+   END_STRUCT;
+BEGIN
+END_DATA_BLOCK
+
+
+// ------------------------------------------------------------------------------ functions
+FUNCTION "FC_PsatKpa" : Void
+VERSION : 0.1
+   VAR_INPUT
+      tC : LReal;          // temperature [C]
+   END_VAR
+   VAR_OUTPUT
+      pKpa : LReal;        // saturation pressure of water [kPa]
+   END_VAR
+   VAR_TEMP
+      t : LReal;
+      tau : LReal;
+      s : LReal;
+   END_VAR
+
+BEGIN
+    #t := #tC + 273.15;
+    #tau := 1.0 - #t / 647.096;
+    #s := -7.85951783 * #tau + 1.84408259 * (#tau ** 1.5) - 11.7866497 * (#tau ** 3.0)
+          + 22.6807411 * (#tau ** 3.5) - 15.9618719 * (#tau ** 4.0) + 1.80122502 * (#tau ** 7.5);
+    #pKpa := 22064.0 * EXP(647.096 / #t * #s);
+END_FUNCTION
+
+
+FUNCTION "FC_RhoWaterGml" : Void
+VERSION : 0.1
+   VAR_INPUT
+      tC : LReal;          // liquid temperature [C]
+   END_VAR
+   VAR_OUTPUT
+      rho : LReal;         // density [g/mL] (Kell)
+   END_VAR
+
+BEGIN
+    #rho := (999.83952 + 16.945176 * #tC - 0.0079870401 * (#tC ** 2.0) - 0.000046170461 * (#tC ** 3.0)
+             + 0.00000010556302 * (#tC ** 4.0) - 0.00000000028054253 * (#tC ** 5.0))
+            / (1.0 + 0.01687985 * #tC) / 1000.0;
+END_FUNCTION
+
+
+FUNCTION "FC_ScaleMa" : Void
+VERSION : 0.1
+   // counts (SM1231 configured 0..20 mA: 27648 = 20 mA) -> mA and engineering value
+   VAR_INPUT
+      raw : Int;
+      lo : LReal;          // value at 4 mA
+      hi : LReal;          // value at 20 mA
+      iWireBreak : LReal;
+      iOver : LReal;
+   END_VAR
+   VAR_OUTPUT
+      ma : LReal;
+      value : LReal;
+      fault : Int;         // 0 ok, 1 wire break / below 3.8 mA, 2 over range
+   END_VAR
+
+BEGIN
+    #ma := TO_LREAL(#raw) * 20.0 / 27648.0;
+    #value := 0.0;
+    IF #ma < #iWireBreak THEN
+        #fault := 1;
+    ELSIF #ma > #iOver THEN
+        #fault := 2;
+    ELSE
+        #fault := 0;
+        #value := #lo + (#ma - 4.0) / 16.0 * (#hi - #lo);
+    END_IF;
+END_FUNCTION
+
+
+// ------------------------------------------------------------------------------ RH-101 over Modbus
+FUNCTION_BLOCK "FB_Hmp7Modbus"
+VERSION : 0.1
+   // Reads the HMP7 (RH-101) through the CM 1241 (CM-101) as Modbus RTU master. Same logic as hmp7.humidity_status:
+   // fault 1 COMM_LOSS (no good reply for mbStaleT), 2 SENSOR_FAULT, 3 NO_VALUE, 4 PURGE_TIMEOUT.
+   // During a purge the last Td is kept and held = TRUE (shown as estimated, not compared with TT-101).
+   // MB_COMM_LOAD / MB_MASTER parameter names follow the S7-1200 library (V3/V4): verify on import.
+   VAR_OUTPUT
+      tdC : LReal;
+      fault : Int;
+      held : Bool;
+   END_VAR
+   VAR
+      mbLoad : MB_COMM_LOAD;
+      mbMaster : MB_MASTER;
+      commLoaded : Bool;
+      loadPulse : Bool;
+      tPoll : TON_TIME;
+      tAge : TON_TIME;
+      tPurge : TON_TIME;
+      gotReply : Bool;
+   END_VAR
+
+BEGIN
+    // 1. configure the CM 1241 port once (pulsed until DONE)
+    #loadPulse := NOT #commLoaded AND NOT #loadPulse;
+    #mbLoad(REQ := #loadPulse,
+            PORT := "Local~CM_1241_(RS422_485)_1",      // hardware identifier of CM-101: PLACEHOLDER name
+            BAUD := "DB_Params".mbBaud,
+            PARITY := "DB_Params".mbParity,
+            RESP_TO := "DB_Params".mbRespTo,
+            MB_DB := #mbMaster);
+    IF #mbLoad.DONE THEN
+        #commLoaded := TRUE;
+    END_IF;
+    IF #mbLoad.ERROR THEN
+        "DB_HMP7".MbStatus := #mbLoad.STATUS;
+    END_IF;
+
+    // 2. poll Td, T and status in one request every mbPollT
+    #tPoll(IN := #commLoaded AND NOT #tPoll.Q, PT := "DB_Params".mbPollT);
+    #mbMaster(REQ := #tPoll.Q AND NOT #mbMaster.BUSY,
+              MB_ADDR := "DB_Params".mbSlave,
+              MODE := 0,                                   // 0 = read holding registers
+              DATA_ADDR := "DB_Params".mbDataAddr,
+              DATA_LEN := "DB_Params".mbDataLen,
+              DATA_PTR := "DB_HMP7Regs");
+    #gotReply := #mbMaster.DONE AND NOT #mbMaster.ERROR;
+    IF #gotReply THEN
+        "DB_HMP7".CommOk := TRUE;
+        "DB_HMP7".SensorFault := "DB_HMP7Regs".status.%X0;   // PLACEHOLDER bit
+        "DB_HMP7".Purge := "DB_HMP7Regs".status.%X1;         // PLACEHOLDER bit
+        "DB_HMP7".T := "DB_HMP7Regs".tRaw;
+        IF NOT "DB_HMP7".Purge THEN
+            "DB_HMP7".Td := "DB_HMP7Regs".tdRaw;             // during a purge the last value is kept
+            "DB_HMP7".HasValue := TRUE;
+        END_IF;
+    ELSIF #mbMaster.ERROR THEN
+        "DB_HMP7".CommOk := FALSE;
+        "DB_HMP7".MbStatus := #mbMaster.STATUS;
+    END_IF;
+
+    // 3. age of the last good reply and purge duration
+    #tAge(IN := NOT #gotReply, PT := "DB_Params".mbStaleT);
+    "DB_HMP7".Age_s := TO_REAL(TIME_TO_DINT(#tAge.ET)) / 1000.0;
+    #tPurge(IN := "DB_HMP7".Purge, PT := "DB_Params".mbPurgeMaxT);
+
+    // 4. status for the evaluation (same order as hmp7.humidity_status)
+    #tdC := TO_LREAL("DB_HMP7".Td);
+    #held := FALSE;
+    IF #tAge.Q THEN
+        #fault := 1;
+    ELSIF "DB_HMP7".SensorFault THEN
+        #fault := 2;
+    ELSIF "DB_HMP7".Purge AND #tPurge.Q THEN
+        #fault := 4;
+    ELSIF NOT "DB_HMP7".HasValue THEN
+        #fault := 3;
+    ELSE
+        #fault := 0;
+        #held := "DB_HMP7".Purge;
+    END_IF;
+END_FUNCTION_BLOCK
+
+
+// ------------------------------------------------------------------------------ evaluation with quality
+FUNCTION_BLOCK "FB_Evaluate"
+VERSION : 0.1
+   // Steam wt% from the four signals, book 10.3.7 steps 8-11, same as steamwt_core.compute / sequencer.evaluate.
+   // Humidity from RH-101 over Modbus (FB_Hmp7Modbus), as sequencer.evaluate_modbus.
+   // quality: 2 GOOD (live Td, method A) | 1 DEGRADED (Td unavailable: saturation at TT-101, method B;
+   //          or Td held during a purge) | 0 INVALID. A DEGRADED value must be shown as "estimated".
+   // reason: 0 none | 1 flow channel fault (FT or LFT) | 2 TT-101 fault | 3 method B failed | 4 method A failed
+   //         | 10 degraded: humidity fault (code in DB_HMI.hFault) | 11 degraded: Td held during purge
+   // flags:  bit0 AI0 fault, bit1 humidity (HMP7) fault, bit2 AI2 fault, bit3 AI3 fault, bit4 value out of range,
+   //         bit5 psat(Td) >= P, bit6 Td,sep > Tgas + margin (flag only, value kept), bit7 method B used,
+   //         bit8 Td held during purge (not compared with TT-101)
+   VAR_INPUT
+      rawTT : Int;
+      tdIn : LReal;                     // RH-101 dew point from FB_Hmp7Modbus [C]
+      hFault : Int;                     // FB_Hmp7Modbus fault code (0 = ok)
+      hHeld : Bool;                     // Td held during a purge
+      rawFT : Int;
+      rawLFT : Int;
+   END_VAR
+   VAR_OUTPUT
+      quality : Int;
+      reason : Int;
+      flags : Word;
+      steamWtPct : LReal;
+      steamCondOnlyPct : LReal;
+      mDryGh : LReal;
+      mResGh : LReal;
+      mCondGh : LReal;
+      rhGasPct : LReal;
+      tgasC : LReal;
+      tdC : LReal;
+      qWetSlpm : LReal;
+      qlUlMin : LReal;
+   END_VAR
+   VAR_TEMP
+      ma : LReal;
+      f0 : Int;
+      f1 : Int;
+      f2 : Int;
+      f3 : Int;
+      tdUse : LReal;
+      pw : LReal;
+      pg : LReal;
+      qDry : LReal;
+      nDry : LReal;
+      rho : LReal;
+      x : LReal;
+      useB : Bool;
+   END_VAR
+
+BEGIN
+    #quality := 0;
+    #reason := 0;
+    #flags := 16#0000;
+    #steamWtPct := 0.0;
+    #steamCondOnlyPct := 0.0;
+    #mDryGh := 0.0;
+    #mResGh := 0.0;
+    #mCondGh := 0.0;
+    #rhGasPct := 0.0;
+    #useB := FALSE;
+
+    // 1. scaling and fault detection
+    "FC_ScaleMa"(raw := #rawTT, lo := "DB_Params".loTT, hi := "DB_Params".hiTT, iWireBreak := "DB_Params".iWireBreak,
+                 iOver := "DB_Params".iOver, ma => #ma, value => #tgasC, fault => #f0);
+    #tdC := #tdIn;
+    #f1 := #hFault;
+    "FC_ScaleMa"(raw := #rawFT, lo := "DB_Params".loFT, hi := "DB_Params".hiFT, iWireBreak := "DB_Params".iWireBreak,
+                 iOver := "DB_Params".iOver, ma => #ma, value => #qWetSlpm, fault => #f2);
+    "FC_ScaleMa"(raw := #rawLFT, lo := "DB_Params".loLFT, hi := "DB_Params".hiLFT, iWireBreak := "DB_Params".iWireBreak,
+                 iOver := "DB_Params".iOver, ma => #ma, value => #qlUlMin, fault => #f3);
+    // LFT-101 near zero flow can read slightly below 4 mA (above the 3.8 mA wire-break limit): treat as zero
+    IF (#f3 = 0) AND (#qlUlMin < 0.0) AND (#qlUlMin >= -0.02 * "DB_Params".hiLFT) THEN
+        #qlUlMin := 0.0;
+    END_IF;
+    IF #f0 <> 0 THEN
+        #flags := #flags OR 16#0001;
+    END_IF;
+    IF #f1 <> 0 THEN
+        #flags := #flags OR 16#0002;
+    END_IF;
+    IF #f2 <> 0 THEN
+        #flags := #flags OR 16#0004;
+    END_IF;
+    IF #f3 <> 0 THEN
+        #flags := #flags OR 16#0008;
+    END_IF;
+
+    // 2. which method
+    IF (#f2 <> 0) OR (#f3 <> 0) THEN
+        #reason := 1;
+        RETURN;
+    END_IF;
+    IF #f0 <> 0 THEN
+        #reason := 2;
+        RETURN;
+    END_IF;
+    IF #f1 <> 0 THEN
+        #useB := TRUE;                       // Td unavailable: saturation at TT-101 (method B)
+        #tdUse := #tgasC;
+        #tdC := #tgasC;
+        #flags := #flags OR 16#0080;
+    ELSE
+        #tdUse := #tdC;
+    END_IF;
+
+    // 3. input sanity (same limits as steamwt_core.compute)
+    IF (#qWetSlpm <= 0.0) OR (#qWetSlpm >= 10.0) OR (#qlUlMin < 0.0) OR (#qlUlMin > 1000.0)
+       OR (#tdUse <= -20.0) OR (#tdUse >= 120.0) OR ("DB_Params".pKpa <= 0.0) THEN
+        #flags := #flags OR 16#0010;
+        IF #useB THEN
+            #reason := 3;
+        ELSE
+            #reason := 4;
+        END_IF;
+        RETURN;
+    END_IF;
+
+    // 4. step 8: dew point -> partial pressure of water
+    "FC_PsatKpa"(tC := #tdUse, pKpa => #pw);
+    IF #pw >= "DB_Params".pKpa THEN
+        #flags := #flags OR 16#0020;
+        IF #useB THEN
+            #reason := 3;
+        ELSE
+            #reason := 4;
+        END_IF;
+        RETURN;
+    END_IF;
+
+    // 5. step 9: dry flow and residual water (mole balance)
+    #qDry := #qWetSlpm * (1.0 - #pw / "DB_Params".pKpa);                  // SLPM at 273.15 K / 101.325 kPa
+    #nDry := 101325.0 * (#qDry * 0.001) / 60.0 / (8.314462618 * 273.15);  // mol/s
+    #mDryGh := #nDry * "DB_Params".mDryGMol * 3600.0;                      // g/h
+    #mResGh := #nDry * 18.0153 * 3600.0 * #pw / ("DB_Params".pKpa - #pw);  // g/h
+
+    // 6. step 10: condensate and steam fraction (liquid density at the TT-101 temperature)
+    "FC_RhoWaterGml"(tC := #tgasC, rho => #rho);
+    #mCondGh := #qlUlMin * 60.0 * #rho / 1000.0;                           // g/h
+    #x := (#mCondGh + #mResGh) / (#mDryGh + #mCondGh + #mResGh);
+    #steamWtPct := 100.0 * #x;
+    #steamCondOnlyPct := 100.0 * #mCondGh / (#mDryGh + #mCondGh);
+
+    // 7. step 11: validity (flag only, not a rejection)
+    "FC_PsatKpa"(tC := #tgasC, pKpa => #pg);
+    IF #pg > 0.0 THEN
+        #rhGasPct := 100.0 * #pw / #pg;
+    END_IF;
+    IF #hHeld AND NOT #useB THEN
+        #flags := #flags OR 16#0100;         // a held Td is not compared with TT-101
+    ELSIF #tdUse > #tgasC + "DB_Params".marginK THEN
+        #flags := #flags OR 16#0040;
+    END_IF;
+
+    IF #useB THEN
+        #quality := 1;
+        #reason := 10;
+    ELSIF #hHeld THEN
+        #quality := 1;
+        #reason := 11;
+    ELSE
+        #quality := 2;
+        #reason := 0;
+    END_IF;
+END_FUNCTION_BLOCK
+
+
+// ------------------------------------------------------------------------------ sequence
+FUNCTION_BLOCK "FB_Sequencer"
+VERSION : 0.1
+   // IDLE 0 | STARTING 1 | RUNNING 2 | STOPPING 3 | FAULT 4. Same behaviour as sequencer.Sequencer.
+   // Start only on a rising edge of SW-101. After a CPU restart the state is IDLE and the switch state on the
+   // first scan counts as the "previous" state, so the system never starts by itself after a power return.
+   // Keep the instance DB of this block NON-retentive.
+   VAR_INPUT
+      swOn : Bool;
+      ttValid : Bool;                   // FALSE when the TT-101 channel is faulty
+      ttC : LReal;
+      settleT : Time;
+      runOnT : Time;
+      ttHighAlarmC : LReal;
+      pumpSpeedSet : LReal;
+      aqEnable : Bool;
+   END_VAR
+   VAR_OUTPUT
+      k1Fan : Bool;
+      k2Pump : Bool;
+      pumpSpeedOut : LReal;
+      state : Int;
+      reason : Int;                     // 0 none, 1 power restored, 2 TT-101 fault, 3 cooling failure
+      showValue : Bool;
+   END_VAR
+   VAR
+      swPrev : Bool;
+      initDone : Bool;
+      tSettle : TON_TIME;
+      tRunOn : TON_TIME;
+   END_VAR
+
+BEGIN
+    // first scan after a CPU start: no automatic restart
+    IF NOT #initDone THEN
+        #initDone := TRUE;
+        #state := 0;
+        #reason := 1;
+        #swPrev := #swOn;
+        #k1Fan := FALSE;
+        #k2Pump := FALSE;
+        #pumpSpeedOut := 0.0;
+        #showValue := FALSE;
+    END_IF;
+
+    // timers run only in their own state
+    #tSettle(IN := (#state = 1), PT := #settleT);
+    #tRunOn(IN := (#state = 3), PT := #runOnT);
+
+    // faults while the pump runs
+    IF (#state = 1) OR (#state = 2) THEN
+        IF NOT #ttValid THEN
+            #reason := 2;
+            #state := 4;
+        ELSIF #ttC > #ttHighAlarmC THEN
+            #reason := 3;
+            #state := 4;
+        END_IF;
+    END_IF;
+
+    CASE #state OF
+        4:  // FAULT: pump off, fan stays on to cool; reset only by SW-101 off
+            #k1Fan := TRUE;
+            #k2Pump := FALSE;
+            #pumpSpeedOut := 0.0;
+            #showValue := FALSE;
+            IF NOT #swOn THEN
+                #state := 0;
+                #k1Fan := FALSE;
+                #reason := 0;
+            END_IF;
+        0:  // IDLE
+            #k1Fan := FALSE;
+            #k2Pump := FALSE;
+            #pumpSpeedOut := 0.0;
+            #showValue := FALSE;
+            IF #swOn AND NOT #swPrev THEN
+                #reason := 0;
+                #state := 1;
+            END_IF;
+        1:  // STARTING
+            #k1Fan := TRUE;
+            #k2Pump := TRUE;
+            #pumpSpeedOut := #pumpSpeedSet;
+            #showValue := FALSE;
+            IF NOT #swOn THEN
+                #state := 3;
+            ELSIF #tSettle.Q THEN
+                #state := 2;
+            END_IF;
+        2:  // RUNNING
+            #k1Fan := TRUE;
+            #k2Pump := TRUE;
+            #pumpSpeedOut := #pumpSpeedSet;
+            #showValue := TRUE;
+            IF NOT #swOn THEN
+                #state := 3;
+            END_IF;
+        3:  // STOPPING: pump off, fan runs on
+            #k1Fan := TRUE;
+            #k2Pump := FALSE;
+            #pumpSpeedOut := 0.0;
+            #showValue := FALSE;
+            IF #tRunOn.Q THEN
+                #state := 0;
+                #k1Fan := FALSE;
+            END_IF;
+        ELSE
+            #state := 0;
+            #k1Fan := FALSE;
+            #k2Pump := FALSE;
+            #pumpSpeedOut := 0.0;
+    END_CASE;
+
+    // the AQ command is released only when the P-101 control range is verified (DB_Params.aqEnable)
+    IF NOT #aqEnable THEN
+        #pumpSpeedOut := 0.0;
+    END_IF;
+    #swPrev := #swOn;
+END_FUNCTION_BLOCK
+
+
+// ------------------------------------------------------------------------------ OB1 and startup
+FUNCTION_BLOCK "FB_Main"
+VERSION : 0.1
+   // Wires the tags to the blocks. Instance DB: "DB_Main" (non-retentive).
+   VAR
+      hmp : "FB_Hmp7Modbus";
+      eval : "FB_Evaluate";
+      seq : "FB_Sequencer";
+   END_VAR
+   VAR_TEMP
+      aq : DInt;
+      vOut : LReal;
+      ttOk : Bool;
+   END_VAR
+
+BEGIN
+    // RH-101 over Modbus, then signals -> evaluation
+    #hmp();
+    #eval(rawTT := "TT101_raw", tdIn := #hmp.tdC, hFault := #hmp.fault, hHeld := #hmp.held,
+          rawFT := "FT101_raw", rawLFT := "LFT101_raw");
+
+    // sequence (a temp variable instead of an expression as FB input, to avoid a compiler restriction)
+    #ttOk := ((#eval.flags AND 16#0001) = 16#0000);
+    #seq(swOn := "SW101", ttValid := #ttOk, ttC := #eval.tgasC,
+         settleT := "DB_Params".settleT, runOnT := "DB_Params".runOnT, ttHighAlarmC := "DB_Params".ttHighAlarmC,
+         pumpSpeedSet := "DB_Params".pumpSpeedSet, aqEnable := "DB_Params".aqEnable);
+
+    // commands (K1/K2 drive only the coils; loads switched by the relay contacts)
+    "K1_FAN" := #seq.k1Fan;
+    "K2_PUMP" := #seq.k2Pump;
+    // P-101 speed command: SB 1232 AQ in the voltage mode (+/-10 V = +/-27648 counts). 0 V while the pump is off;
+    // with the pump on, the set-point 0..1 maps linearly to aqVmin..aqVmax (placeholder 3..5 V, KNF BI4 control range)
+    #vOut := 0.0;
+    IF #seq.pumpSpeedOut > 0.0 THEN
+        #vOut := "DB_Params".aqVmin + #seq.pumpSpeedOut * ("DB_Params".aqVmax - "DB_Params".aqVmin);
+    END_IF;
+    IF #vOut < 0.0 THEN
+        #vOut := 0.0;
+    END_IF;
+    IF #vOut > "DB_Params".aqVmax THEN
+        #vOut := "DB_Params".aqVmax;
+    END_IF;
+    #aq := TO_DINT(#vOut / 10.0 * TO_LREAL("DB_Params".aqCountsFull));
+    IF #aq < 0 THEN
+        #aq := 0;
+    END_IF;
+    IF #aq > TO_DINT("DB_Params".aqCountsFull) THEN
+        #aq := TO_DINT("DB_Params".aqCountsFull);
+    END_IF;
+    "AQ101_PumpSpeed" := TO_INT(#aq);
+
+    // HMI image. The value is shown only in RUNNING; a DEGRADED value is shown as estimated.
+    "DB_HMI".tgasC := #eval.tgasC;
+    "DB_HMI".tdC := #eval.tdC;
+    "DB_HMI".hFault := #hmp.fault;
+    "DB_HMI".hHeld := #hmp.held;
+    "DB_HMI".qWetSlpm := #eval.qWetSlpm;
+    "DB_HMI".qlUlMin := #eval.qlUlMin;
+    "DB_HMI".steamWtPct := #eval.steamWtPct;
+    "DB_HMI".steamCondOnlyPct := #eval.steamCondOnlyPct;
+    "DB_HMI".mDryGh := #eval.mDryGh;
+    "DB_HMI".mResGh := #eval.mResGh;
+    "DB_HMI".mCondGh := #eval.mCondGh;
+    "DB_HMI".rhGasPct := #eval.rhGasPct;
+    "DB_HMI".quality := #eval.quality;
+    "DB_HMI".reasonEval := #eval.reason;
+    "DB_HMI".flags := #eval.flags;
+    "DB_HMI".state := #seq.state;
+    "DB_HMI".reasonSeq := #seq.reason;
+    "DB_HMI".showValue := #seq.showValue;
+    "DB_HMI".ttWarn := (#eval.tgasC > "DB_Params".ttWarnC) AND ((#eval.flags AND 16#0001) = 16#0000);
+    "DB_HMI".swOn := "SW101";
+    "DB_HMI".k1Fan := #seq.k1Fan;
+    "DB_HMI".k2Pump := #seq.k2Pump;
+    "DB_HMI".pumpSpeedOut := #seq.pumpSpeedOut;
+END_FUNCTION_BLOCK
+
+
+DATA_BLOCK "DB_Main"
+{ S7_Optimized_Access := 'TRUE' }
+"FB_Main"
+BEGIN
+END_DATA_BLOCK
+
+
+ORGANIZATION_BLOCK "Main"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+BEGIN
+    "DB_Main"();
+END_ORGANIZATION_BLOCK
