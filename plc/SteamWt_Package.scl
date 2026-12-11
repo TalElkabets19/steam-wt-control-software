@@ -35,7 +35,7 @@ DATA_BLOCK "DB_Params"
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
    VAR
-      // --- scaling: engineering value at 4 mA and at 20 mA.  ALL RANGES ARE ASSUMPTIONS (see PACKAGE doc)
+      // --- scaling: engineering value at 4 mA and at 20 mA.  ALL RANGES ARE ASSUMPTIONS (see 00_READ_ME_FIRST.pdf)
       loTT : LReal := 0.0;          // [C]    TX-101 range, ASSUMED
       hiTT : LReal := 100.0;        // [C]
       loFT : LReal := 0.0;          // [SLPM] FT-101 full scale NOT defined (order code open), ASSUMED

@@ -1,0 +1,48 @@
+"# Baseline evaluation vectors: RH-101 (HMP7) over Modbus, TT/FT/LFT as 4-20 mA (counts: SM1231 0..20 mA, 27648 = 20 mA). Expected values from sequencer.evaluate_modbus."
+case,mA AI0,mA AI2,mA AI3,raw AI0,raw AI2,raw AI3,HMP7 Td C,age s,purge,purge s,sensor fault,expected quality,expected reason,expected steam wt%
+"N975, live Td",11.200,7.535,5.483,15483,10417,7580,45.0,0.0,0,0.0,0,GOOD,A_MEASURED_TD,19.996
+one missed poll (age 2 s),11.200,7.535,5.483,15483,10417,7580,45.0,2.0,0,0.0,0,GOOD,A_MEASURED_TD,19.996
+"no reply for 6 s (COMM_LOSS, method B)",11.200,7.535,5.483,15483,10417,7580,45.0,6.0,0,0.0,0,DEGRADED,B_SATURATION_AT_TT (humidity COMM_LOSS),19.996
+HMP7 sensor fault (method B),11.200,7.535,5.483,15483,10417,7580,45.0,0.0,0,0.0,1,DEGRADED,B_SATURATION_AT_TT (humidity SENSOR_FAULT),19.996
+no value yet (method B),11.200,7.535,5.483,15483,10417,7580,nan,0.0,0,0.0,0,DEGRADED,B_SATURATION_AT_TT (humidity NO_VALUE),19.996
+"purge 30 s, last Td held",11.200,7.535,5.483,15483,10417,7580,45.0,0.0,1,30.0,0,DEGRADED,A_HELD_TD_DURING_PURGE,19.996
+purge longer than 600 s (method B),11.200,7.535,5.483,15483,10417,7580,45.0,0.0,1,700.0,0,DEGRADED,B_SATURATION_AT_TT (humidity PURGE_TIMEOUT),19.996
+"Td above Tgas (flag, value kept)",11.200,7.535,5.483,15483,10417,7580,47.0,0.0,0,0.0,0,GOOD,A_MEASURED_TD TD_ABOVE_TGAS,20.718
+TT-101 open loop,0.000,7.535,5.483,0,10417,7580,45.0,0.0,0,0.0,0,INVALID,TT101_FAULT {'AI0': 'WIRE_BREAK'},nan
+FT-101 over range,11.200,21.000,5.483,15483,29030,7580,45.0,0.0,0,0.0,0,INVALID,FLOW_CHANNEL_FAULT {'AI2': 'OVER_RANGE'},nan
+
+"# Indigo520 option only (RH-101 as 4-20 mA on AI1, not in the baseline). Expected values from sequencer.evaluate."
+case,mA AI0,mA AI1,mA AI2,mA AI3,raw AI0,raw AI1,raw AI2,raw AI3,expected quality,expected reason,expected steam wt%
+N975 all good,11.200,11.200,7.535,5.483,15483,15483,10417,7580,GOOD,A_MEASURED_TD,19.996
+humidity channel open loop (method B),11.200,0.000,7.535,5.483,15483,0,10417,7580,DEGRADED,B_SATURATION_AT_TT (humidity channel WIRE_BREAK),19.996
+TT-101 open loop,0.000,11.200,7.535,5.483,0,15483,10417,7580,INVALID,TT101_FAULT {'AI0': 'WIRE_BREAK'},nan
+FT-101 over range,11.200,11.200,21.000,5.483,15483,15483,29030,7580,INVALID,FLOW_CHANNEL_FAULT {'AI2': 'OVER_RANGE'},nan
+LFT-101 open loop,11.200,11.200,7.535,1.000,15483,15483,10417,1382,INVALID,FLOW_CHANNEL_FAULT {'AI3': 'WIRE_BREAK'},nan
+"Td above Tgas (flag, value kept)",11.200,11.520,7.535,5.483,15483,15925,10417,7580,GOOD,A_MEASURED_TD TD_ABOVE_TGAS,20.718
+no gas flow (FT = 0),11.200,11.200,4.000,5.483,15483,15483,5530,7580,INVALID,A_FAILED FT_RANGE,nan
+EDGE: wet flow 2.21 SLPM (INVALID with FS 0-2; GOOD after FS >= 2.5),11.200,11.200,18.144,16.096,15483,15483,25082,22251,GOOD,A_MEASURED_TD,29.970
+
+"# Sequence vectors (cycle 1 s; settle 600 s, run-on 60 s, TT alarm 70 C)"
+step,time s,SW-101,TT C (blank = channel fault),expected state,K1,K2,showValue,reason
+"power on, SW-101 off",5,0,25.0,IDLE,0,0,0,
+SW-101 on (rising edge),6,1,30.0,STARTING,0,0,0,
+"STARTING, 300 s",305,1,40.0,STARTING,1,1,0,
+"STARTING, still waiting (settle 600 s from t=6)",605,1,42.0,STARTING,1,1,0,
+RUNNING,665,1,44.0,RUNNING,1,1,1,
+SW-101 off (outputs follow one scan later),666,0,44.0,STOPPING,1,1,1,
+"STOPPING, run-on 60 s",725,0,40.0,STOPPING,1,0,0,
+run-on done,727,0,35.0,IDLE,0,0,0,
+"restart, SW-101 on",728,1,35.0,STARTING,0,0,0,
+STARTING,738,1,40.0,STARTING,1,1,0,
+TT-101 above 70 C -> FAULT,739,1,71.0,FAULT,1,0,0,COOLING_FAILURE: TT-101 above alarm
+"FAULT, SW-101 still on",759,1,60.0,FAULT,1,0,0,COOLING_FAILURE: TT-101 above alarm
+SW-101 off -> IDLE,760,0,60.0,IDLE,0,0,0,
+"restart, then TT-101 channel fault",761,1,35.0,STARTING,0,0,0,
+TT-101 faulty -> FAULT,762,1,,FAULT,1,0,0,TT101_FAULT
+SW-101 off,763,0,,IDLE,0,0,0,
+"start again, SW-101 on",764,1,35.0,STARTING,0,0,0,
+STARTING then RUNNING (700 s),1464,1,40.0,RUNNING,1,1,1,
+power return (CPU restart),1465,1,40.0,IDLE,0,0,0,POWER_RESTORED: cycle SW-101 off then on
+SW-101 still on: stays IDLE,1470,1,40.0,IDLE,0,0,0,POWER_RESTORED: cycle SW-101 off then on
+"SW-101 off, on again -> STARTING",1471,0,40.0,IDLE,0,0,0,POWER_RESTORED: cycle SW-101 off then on
+SW-101 on,1472,1,40.0,STARTING,0,0,0,

@@ -1,0 +1,14 @@
+Name,Data type,Address,Comment
+TT101_raw,Int,%IW96,"AI0 TT-101 via TX-101, counts (0..20 mA config: 27648 = 20 mA). VERIFY address"
+HMP7_Td,Real,DB_HMP7.Td,"RH-101 dew point [degC] from the HMP7 read by CM-101 (CM 1241, Modbus RTU master, slave 240, 19200). Register address PLACEHOLDER (Vaisala table)"
+HMP7_CommOk,Bool,DB_HMP7.CommOk,Last Modbus transaction answered with a valid CRC (MB_MASTER DONE and not ERROR)
+HMP7_Age_s,Real,DB_HMP7.Age_s,Seconds since the last good reply; COMM_LOSS above DB_Params HMP7 stale limit (PLACEHOLDER 5 s)
+HMP7_Purge,Bool,DB_HMP7.Purge,"Sensor purge active (status register, PLACEHOLDER): last Td is HELD and not compared with TT-101"
+HMP7_SensorFault,Bool,DB_HMP7.SensorFault,"HMP7 reports a sensor fault (status register, PLACEHOLDER)"
+RH101_raw (OPTION),Int,%IW98,"AI1 free: used only if the Indigo520 expansion option is built (RT-101 channel 1, 4-20 mA). Not in the baseline. VERIFY"
+FT101_raw,Int,%IW100,AI2 FT-101 wet gas flow. VERIFY
+LFT101_raw,Int,%IW102,AI3 LFT-101 condensate flow via SCC1-Current. VERIFY
+SW101,Bool,%I0.0,SW-101 system enable selector (24 V contact). Pin to be fixed in the wiring
+K1_FAN,Bool,%Q0.0,DO0 -> K1 coil (Phoenix 2967060) -> FAN-101 supply
+K2_PUMP,Bool,%Q0.1,DO1 -> K2 coil (Phoenix 2967060) -> P-101 supply
+AQ101_PumpSpeed,Int,%QW80,"SB 1232 AQ: P-101 speed command, voltage mode +/-10 V (27648 = 10 V), used 0..5 V (BI4 3..5 V, verify). Stays 0 while DB_Params.aqEnable = FALSE. VERIFY address"
